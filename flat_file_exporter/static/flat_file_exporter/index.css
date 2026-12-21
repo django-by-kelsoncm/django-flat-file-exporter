@@ -24,3 +24,23 @@
     top: 100% !important;
     bottom: auto !important;
 }
+/* Card header: long file names (no spaces, distinguished only by the timestamp at the end) wrap at any
+   character instead of being cut, and never push the checkbox and the star out of the card. */
+.ffe-card .ffe-card-name {
+    min-width: 0;
+}
+.ffe-card .card-header .card-title {
+    float: none;
+    display: block;
+    font-size: 1rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+.ffe-card .card-tools {
+    float: none;
+    margin-right: 0;
+}
+.ffe-card .card-tools .icheck-primary {
+    margin: 0;
+}

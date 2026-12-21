@@ -157,17 +157,16 @@
             <div class="change_list_results">
                 <div class="row js-exports-grid" data-visible-fields="{{ card_fields_visible|default:3 }}">
                     {% for exported_file in exported_files %}
-                    <div class="col-12 col-sm-6 col-md-4 col-lg-3 col-xl-2 d-flex align-items-stretch">
-                        <div class="card card-outline w-100 mb-3 js-card" data-export-id="{{ exported_file.id }}" data-poll-url="{% url 'flat_file_exporter:task_status' exported_file.id %}" data-delete-url="{% url 'flat_file_exporter:delete' exported_file.id %}" data-export-status="{{ exported_file.status }}" data-task-id="{{ exported_file.task_id|default:'' }}">
+                    <div class="col-12 col-sm-6 col-lg-4 col-xl-3 d-flex align-items-stretch">
+                        <div class="card card-outline w-100 mb-3 js-card ffe-card" data-export-id="{{ exported_file.id }}" data-poll-url="{% url 'flat_file_exporter:task_status' exported_file.id %}" data-delete-url="{% url 'flat_file_exporter:delete' exported_file.id %}" data-export-status="{{ exported_file.status }}" data-task-id="{{ exported_file.task_id|default:'' }}">
                             <div class="card-header">
                                 <div class="d-flex justify-content-between align-items-center">
-                                    <div class="ml-2 flex-grow-1">
-                                        <h5 class="card-title mb-0">
-                                            <i class="{{ exported_file.status_icon }}"></i>
-                                            {{ exported_file.name|truncatewords:5 }}
+                                    <div class="flex-grow-1 ffe-card-name">
+                                        <h5 class="card-title mb-0" title="{{ exported_file.name }}">
+                                            <i class="{{ exported_file.status_icon }} mr-1"></i>{{ exported_file.name }}
                                         </h5>
                                     </div>
-                                    <div class="card-tools">
+                                    <div class="card-tools d-flex align-items-center flex-shrink-0 ml-2">
                                         <div class="icheck-primary">
                                             <input type="checkbox" value="{{ exported_file.id }}" id="check{{ exported_file.id }}">
                                             <label for="check{{ exported_file.id }}"></label>

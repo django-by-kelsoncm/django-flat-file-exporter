@@ -36,6 +36,16 @@ def test_index_lists_own_exports_only(client_logged, export, other_user):
     assert reverse("flat_file_exporter:delete", args=[export.pk]) in content
 
 
+def test_index_card_grid_and_full_name_in_title(client_logged, user):
+    """At most 4 cards per row (Bootstrap 4 has no xxl) and the long name is kept whole in the tooltip."""
+    name = "ted-cursos-64583457120-2026-12-11-very-long-file-name.xlsx"
+    ExportedFile.objects.create_export("k", name, "", "text/csv", user.id)
+    content = client_logged.get(reverse("flat_file_exporter:index")).content.decode()
+    assert "col-12 col-sm-6 col-lg-4 col-xl-3" in content
+    assert "col-xl-2" not in content
+    assert f'title="{name}"' in content
+
+
 def test_index_catalog_hides_forms_the_user_has_no_permission_for(client_logged):
     """``user`` only has ``view_exportedfile``, not the extra permission ``RestrictedExportView`` requires."""
     content = client_logged.get(reverse("flat_file_exporter:index")).content.decode()
