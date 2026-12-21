@@ -125,6 +125,14 @@ The bundled base layout loads Bootstrap 4, jQuery and Font Awesome 5 from CDNs. 
 AdminLTE 3), point `FLAT_FILE_EXPORTER_BASE_TEMPLATE` at a template that provides the blocks `extra_styles`,
 `content` and `bottom_scripts`, with jQuery and Bootstrap 4 loaded.
 
+## Downloads under WSGI and ASGI
+
+Under ASGI, Django reads a synchronous `FileResponse` fully into memory before sending it; under WSGI, it consumes an
+asynchronous iterator fully. The download view uses `flat_file_exporter.responses.file_response(request, file, name,
+content_type)`, which returns a `FileResponse` under WSGI and a `StreamingHttpResponse` over an asynchronous iterator
+under ASGI. The iterator reads the file in 64 KiB blocks in a worker thread and closes it at the end, when the client
+disconnects, or when the response is closed without being read. You can use the same function in your own views.
+
 ## Translations
 
 All texts are translatable (`gettext`), with English as the source language. A `pt_BR` catalog is included; the

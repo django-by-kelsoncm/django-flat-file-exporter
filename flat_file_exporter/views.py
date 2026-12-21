@@ -5,7 +5,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.db.models import QuerySet
-from django.http import FileResponse, HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.utils.timezone import now
 from django.utils.translation import gettext as _
@@ -15,6 +15,7 @@ from django.views.generic import ListView, TemplateView
 from flat_file_exporter.conf import VISIBILITY_ALL, get_base_template, get_visibility
 from flat_file_exporter.forms import BaseExportForm, to_snake_case
 from flat_file_exporter.models import ExportedFile
+from flat_file_exporter.responses import file_response
 
 try:
     from celery.result import AsyncResult
@@ -129,12 +130,7 @@ class DownloadView(LoginRequiredMixin, View):
             return HttpResponseForbidden()
         if not exported_file.storage_key:
             return HttpResponse(status=404)
-        return FileResponse(
-            exported_file.open(),
-            as_attachment=True,
-            filename=exported_file.name,
-            content_type=exported_file.content_type,
-        )
+        return file_response(request, exported_file.open(), exported_file.name, exported_file.content_type)
 
 
 class BaseExportView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView):
