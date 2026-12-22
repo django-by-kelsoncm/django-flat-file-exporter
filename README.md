@@ -10,9 +10,12 @@ What you get:
 
 - `ExportedFile` / `ExportStakeholder` models tracking each export: status, timings, failure cause and stack,
   storage key, who requested it and who else has access.
-- `BaseExportForm`: declare the filters of an export as a normal Django form. Title, description (Markdown) and
-  filter/column catalog are taken from the docstring and the form fields.
-- `BaseExportView`: GET renders the form, POST validates it, registers the export and enqueues your task.
+- `BaseExportForm`: declare an export as a normal Django form: its filters, task, permissions, kind and whether
+  it carries personal data. Title, description (Markdown) and filter/column catalog are taken from the docstring and
+  the form fields.
+- `BaseExportView`: GET renders the form, POST validates it and hands it to the export service.
+- Service functions without `request` (`flat_file_exporter.services`), so a page, a REST API or an MCP server
+  request, follow and download exports under the same rules.
 - `BaseExportService`: renders the dataset with the chosen renderer, uploads to the storage and records every step.
 - A ready-made UI (catalog, list with live status polling, download, trash) and Django admin.
 
@@ -54,6 +57,8 @@ Grant users the `flat_file_exporter.view_exportedfile` permission to let them us
 from django import forms
 from flat_file_exporter.forms import BaseExportForm, ExportColumn
 
+from people.tasks import people_export
+
 
 class PeopleExportForm(BaseExportForm):
     """People list
@@ -62,10 +67,19 @@ class PeopleExportForm(BaseExportForm):
     """
 
     url_name = "people:export"  # URL name of the view below
+    task_ref = people_export  # the Celery task below
+    permission_required = "people.export_people"  # to request and to download it
+    content_type_export = "application/zip"
+    contains_personal_data = False  # default True: an unmarked export is treated as sensitive
     columns = [ExportColumn("name", "Full name"), ExportColumn("age")]
 
     min_age = forms.IntegerField(label="Minimum age", required=False)
 ```
+
+Optional attributes: `kind` (stable code of the export; default `people-export`, the form name in kebab-case without
+`Form`) and `content_type_export` (default `application/octet-stream`). Per request, override `get_file_name(user)`,
+`get_task()` or `export_contains_personal_data()` (for instance, `True` only when the user asked for personal
+columns).
 
 `url_name` is optional: without it, the link is guessed as `<namespace>:<form_name_in_snake_case>`, trying the
 app's `label` (the common case) and then its full dotted `name` (for projects that namespace `include()` with
@@ -95,10 +109,7 @@ from flat_file_exporter.views import BaseExportView
 
 
 class PeopleExportView(BaseExportView):
-    permission_required = "flat_file_exporter.view_exportedfile"
-    form_class = PeopleExportForm
-    task_ref = people_export
-    content_type_export = "application/zip"
+    form_class = PeopleExportForm  # everything else comes from the form
 
 
 urlpatterns = [path("export/", PeopleExportView.as_view(), name="export")]  # app_name = "people"
@@ -107,9 +118,31 @@ urlpatterns = [path("export/", PeopleExportView.as_view(), name="export")]  # ap
 The export now appears in the catalog at `/exports/`. The user picks a format in the form, the task runs in the
 background, and the list page polls the status until the file can be downloaded.
 
-The catalog only lists exports the current user can actually request: the permission required for each entry is
-read off the `permission_required` of the view that serves it (resolved from the form's URL), so a form whose view
-requires an extra permission beyond `flat_file_exporter.view_exportedfile` stays hidden until the user holds it too.
+The catalog only lists exports the current user can actually request (the form's `permission_required`).
+
+## Export service
+
+`flat_file_exporter.services` offers the same operations the pages use, taking a user instead of a request:
+
+| Function | What it does |
+| --- | --- |
+| `get_form_for_kind(kind)` | The export form of a kind |
+| `available_exports(user)` | Forms that declare `permission_required` and whose permissions the user holds |
+| `describe_export(user, kind, with_choices=True)` | Title, description, personal data flag, `available_via_api` (no file fields) and filters, with choices and defaults |
+| `bind_export_form(form_class, data, files=None)` | Binds data to the form, filling in the default `filetype` |
+| `request_export(user, form, notes=None)` | Validates the bound form, registers the export and enqueues its task |
+| `export_status(user, pk)` | Status, dates, size and a short failure cause, without file name or storage key |
+| `list_exports(user, status=None, kind=None)` | The user's own exports (stakeholder), whatever the visibility setting |
+| `open_export(user, pk)` | The download rule: returns `(file, name, content_type, contains_personal_data)` |
+
+They raise `ExportNotFound`, `ExportNotReady`, `ExportPermissionDenied`, `ExportUnavailable` (the form could not
+list its choices) and `ExportValidationError` (`errors` maps each field, `__all__` for general errors, to its
+messages). `describe_export` and `available_exports` leave out forms without `permission_required`.
+
+The download rule of `open_export` (used by the download page too): the user has `view_exportedfile`, is a
+stakeholder (requester, recipient or manager), the export's kind still has a form (otherwise nobody downloads it,
+superusers included) and the user still holds that form's permissions. A pending export raises `ExportNotReady`
+(HTTP 409 on the page); a failed, trashed or unstored one, `ExportNotFound` (404).
 
 ## Settings
 
@@ -145,7 +178,11 @@ To add a language, run `django-admin makemessages -l <code>` inside the `flat_fi
 
 ## Security notes
 
-- Downloading and trashing an export requires being one of its stakeholders (the requester is added automatically).
+- Downloading an export requires `view_exportedfile`, being one of its stakeholders (the requester is added
+  automatically) and still holding the export's permissions. Trashing requires being a stakeholder.
+- `ExportedFile.contains_personal_data` records whether a file carries personal data; empty (files from before
+  0.2.0) counts as yes. The package only records it: what to do with it (for example, refusing downloads through
+  an API) is up to the project.
 - The failure stack trace is only returned by the status endpoint to superusers.
 - Generated files are read through the storage API; make sure the storage you configure is not publicly readable.
 

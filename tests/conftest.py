@@ -34,7 +34,7 @@ def client_logged(client, user):
 @pytest.fixture
 def export(user):
     return ExportedFile.objects.create_export(
-        kind="people", name="people.csv.zip", notes="n", content_type="application/zip", requester_id=user.id
+        kind="people-export", name="people.csv.zip", notes="n", content_type="application/zip", requester_id=user.id
     )
 
 

@@ -308,3 +308,39 @@ msgstr "Arquivo movido para a lixeira com sucesso"
 
 msgid "Error moving the export to the trash"
 msgstr "Erro ao mover arquivo para a lixeira"
+
+msgid "contains personal data"
+msgstr "contém dados pessoais"
+
+msgid "Unknown (empty) counts as yes: files generated before 0.2.0 were never marked."
+msgstr "Desconhecido (vazio) conta como sim: os arquivos gerados antes da 0.2.0 não eram marcados."
+
+msgid "The export request is not valid."
+msgstr "O pedido de exportação não é válido."
+
+#, python-format
+msgid "Unknown export: %(kind)s"
+msgstr "Exportação desconhecida: %(kind)s"
+
+#, python-format
+msgid "You are not allowed to use the export %(kind)s."
+msgstr "Você não tem permissão para usar a exportação %(kind)s."
+
+msgid "You are not allowed to see exports."
+msgstr "Você não tem permissão para ver exportações."
+
+#, python-format
+msgid "The export %(kind)s is unavailable right now."
+msgstr "A exportação %(kind)s está indisponível no momento."
+
+msgid "Export not found."
+msgstr "Exportação não encontrada."
+
+msgid "You are not a stakeholder of this export."
+msgstr "Você não é interessado nesta exportação."
+
+msgid "This export can no longer be downloaded."
+msgstr "Esta exportação não pode mais ser baixada."
+
+msgid "The file is still being generated."
+msgstr "O arquivo ainda está sendo gerado."

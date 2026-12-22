@@ -5,7 +5,9 @@ from typing import Any, TypedDict
 import markdown
 from django import forms
 from django.apps import apps
-from django.urls import NoReverseMatch, Resolver404, resolve, reverse
+from django.core.exceptions import ImproperlyConfigured
+from django.urls import NoReverseMatch, reverse
+from django.utils.timezone import now
 from django.utils.translation import gettext
 from django.utils.translation import gettext_lazy as _
 
@@ -83,9 +85,26 @@ class BaseExportForm(forms.Form):
     The first non-blank docstring line is the title and the following lines (until a line starting with ``@``) are the
     description, in Markdown. Set ``url_name`` to the (namespaced) URL name of the view that serves the form, and
     optionally ``columns`` (a list of :class:`ExportColumn`) to describe the generated file.
+
+    The form also defines the export itself (since 0.2.0, the view only serves it):
+
+    - ``task_ref``: the Celery task, or anything with a ``delay(exported_file_id, **cleaned_data)`` method;
+    - ``permission_required``: Django permissions needed to request (and to download) the export;
+    - ``kind``: stable code of the export (default: the form name in kebab-case, without ``Form``);
+    - ``content_type_export``: content type of the generated file (default: ``application/octet-stream``);
+    - ``contains_personal_data``: whether the file carries personal data (default ``True``, so an export nobody
+      marked is treated as sensitive).
+
+    Per-request behavior lives in methods a subclass may override: :meth:`get_file_name`, :meth:`get_task` and
+    :meth:`export_contains_personal_data`.
     """
 
     url_name: str | None = None
+    task_ref: Any = None
+    permission_required: str | tuple[str, ...] = ()
+    kind: str | None = None
+    content_type_export: str | None = None
+    contains_personal_data: bool = True
     _export_forms: list[type["BaseExportForm"]] | None = None
 
     filetype = forms.CharField(widget=forms.HiddenInput(), initial="csv", required=True, label=_("File type"))
@@ -219,25 +238,45 @@ class BaseExportForm(forms.Form):
         ]
 
     @classmethod
+    def get_kind(cls) -> str:
+        """Stable code of the export: ``kind``, or the form name in kebab-case without ``Form``."""
+        return cls.kind or to_snake_case(cls.__name__.removesuffix("Form")).replace("_", "-")
+
+    @classmethod
+    def get_content_type(cls) -> str:
+        return cls.content_type_export or "application/octet-stream"
+
+    @classmethod
+    def has_file_fields(cls) -> bool:
+        """Whether the form takes uploaded files (such exports can only be requested through the page)."""
+        return any(isinstance(field, forms.FileField) for field in cls.base_fields.values())
+
+    @classmethod
     def get_required_permissions(cls) -> tuple[str, ...]:
-        """Permissions required to request this export, read off the ``permission_required`` of the view that serves
-        it (resolved from ``get_default_link()``). Empty when the link or the view's permissions can't be
-        determined -- the form is then treated as visible to everyone, same as before this check existed."""
-        link = cls().get_default_link()
-        if not link:
-            return ()
-        try:
-            view_class = getattr(resolve(link).func, "view_class", None)
-        except Resolver404:
-            return ()
-        permission_required = getattr(view_class, "permission_required", None)
+        """Permissions required to request and download this export (``permission_required``, as a tuple)."""
+        permission_required = cls.permission_required
         if not permission_required:
             return ()
         return (permission_required,) if isinstance(permission_required, str) else tuple(permission_required)
 
+    def get_file_name(self, user) -> str:
+        """Name of the generated file: ``<kind>-<username>-<timestamp>.<extension>``. Call on a validated form."""
+        timestamp = now().strftime("%Y-%m-%d-%H-%M-%S")
+        return f"{self.get_kind()}-{user.get_username()}-{timestamp}.{self.fileextension}"
+
+    def get_task(self) -> Any:
+        """Task that generates the file (default: ``task_ref``)."""
+        if self.task_ref is None:
+            raise ImproperlyConfigured(f"{type(self).__name__} must define the task_ref attribute")
+        return self.task_ref
+
+    def export_contains_personal_data(self) -> bool:
+        """Whether this request's file carries personal data (default: ``contains_personal_data``)."""
+        return self.contains_personal_data
+
     @classmethod
     def is_visible_to(cls, user) -> bool:
-        """Whether ``user`` has every permission required by the view that serves this form."""
+        """Whether ``user`` has every permission required by this export (no permission: visible to everyone)."""
         permissions = cls.get_required_permissions()
         return not permissions or user.has_perms(permissions)
 

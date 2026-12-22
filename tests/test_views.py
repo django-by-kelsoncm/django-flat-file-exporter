@@ -1,13 +1,15 @@
 import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.urls import reverse
 
 from flat_file_exporter import views
 from flat_file_exporter.models import ExportedFile
 from flat_file_exporter.views import BaseExportView
-from tests.sampleapp.views import PeopleExportView
+from tests.sampleapp.forms import PeopleExportForm
+from tests.sampleapp.views import PeopleExportView, RestrictedExportView
 
 pytestmark = pytest.mark.django_db
 
@@ -182,8 +184,12 @@ def test_download_allows_added_stakeholder(client, generated, other_user, stakeh
     assert client.get(reverse("flat_file_exporter:download", args=[generated.pk])).status_code == 200
 
 
-def test_download_404_when_nothing_stored(client_logged, export):
+def test_download_404_when_nothing_stored_or_missing(client_logged, export):
+    export.status = ExportedFile.Status.GENERATED
+    export.storage_key = ""
+    export.save()
     assert client_logged.get(reverse("flat_file_exporter:download", args=[export.pk])).status_code == 404
+    assert client_logged.get(reverse("flat_file_exporter:download", args=[export.pk + 999])).status_code == 404
 
 
 def test_download_requires_login(client, generated):
@@ -207,7 +213,7 @@ def test_export_view_requires_permission(client, db):
 
 
 def test_export_view_post_creates_export_runs_task_and_redirects(client_logged, user):
-    PeopleExportView.task_ref.calls.clear()
+    PeopleExportForm.task_ref.calls.clear()
     response = client_logged.post(reverse("people_export"), {"filetype": "csv", "min_age": "30"})
     assert response.status_code == 302 and response.url == reverse("flat_file_exporter:index")
     export = ExportedFile.objects.get()
@@ -218,13 +224,14 @@ def test_export_view_post_creates_export_runs_task_and_redirects(client_logged, 
     assert export.task_id == "task-123"
     assert export.status == ExportedFile.Status.GENERATED  # the sample task runs inline
     assert export.stakeholders.get().user == user
-    ((args, kwargs),) = PeopleExportView.task_ref.calls
+    assert export.contains_personal_data is False
+    ((args, kwargs),) = PeopleExportForm.task_ref.calls
     assert args == (export.pk,) and kwargs == {"filetype": "csv", "min_age": 30}
 
 
 def test_export_view_ignores_a_task_result_without_a_string_id(client_logged, monkeypatch):
-    monkeypatch.setattr(PeopleExportView.task_ref, "function", lambda *args, **kwargs: None)
-    monkeypatch.setattr(PeopleExportView.task_ref, "delay", lambda *args, **kwargs: object())
+    monkeypatch.setattr(PeopleExportForm.task_ref, "function", lambda *args, **kwargs: None)
+    monkeypatch.setattr(PeopleExportForm.task_ref, "delay", lambda *args, **kwargs: object())
     response = client_logged.post(reverse("people_export"), {"filetype": "csv"})
     assert response.status_code == 302
     assert ExportedFile.objects.get().task_id is None
@@ -241,32 +248,54 @@ def test_export_view_marks_failure_when_enqueue_fails(client_logged, monkeypatch
     def boom(*args, **kwargs):
         raise ConnectionError("broker down")
 
-    monkeypatch.setattr(PeopleExportView.task_ref, "delay", boom)
+    monkeypatch.setattr(PeopleExportForm.task_ref, "delay", boom)
     with pytest.raises(ConnectionError):
         client_logged.post(reverse("people_export"), {"filetype": "csv"})
     export = ExportedFile.objects.get()
     assert export.status == ExportedFile.Status.FAILED and export.failure_cause == "broker down"
 
 
-def test_export_view_requires_form_class_and_task():
+def test_export_view_requires_form_class():
     with pytest.raises(NotImplementedError):
         BaseExportView().get_form_class()
-    with pytest.raises(NotImplementedError):
-        BaseExportView().get_task()
 
 
-def test_export_view_kind_and_defaults_can_be_overridden(rf, user):
+def test_export_view_notes_and_permissions_come_from_view_and_form():
     class Custom(PeopleExportView):
-        kind = "custom-kind"
         notes = "custom notes"
 
-    view = Custom()
-    view.request = rf.get("/")
-    view.request.user = user
-    assert view.get_kind() == "custom-kind" and view.get_notes() == "custom notes"
-    assert PeopleExportView().get_content_type() == "application/zip"
+    assert Custom().get_notes() == "custom notes" and PeopleExportView().get_notes() is None
+    assert RestrictedExportView().get_permission_required() == (
+        "flat_file_exporter.view_exportedfile",
+        "flat_file_exporter.delete_exportedfile",
+    )
 
-    assert BaseExportView().get_content_type() == "application/octet-stream"
+
+@pytest.mark.parametrize(
+    "attribute", ["task_ref", "kind", "content_type_export", "get_task", "get_file_name", "get_kind"]
+)
+def test_export_view_refuses_the_attributes_that_moved_to_the_form(attribute):
+    with pytest.raises(ImproperlyConfigured, match=attribute):
+        type("OldStyleView", (BaseExportView,), {attribute: "x"})
+
+
+def test_export_view_refuses_permission_required_but_accepts_none():
+    with pytest.raises(ImproperlyConfigured, match="permission_required"):
+        type("OldStyleView", (BaseExportView,), {"permission_required": "app.perm"})
+    type("NewStyleView", (BaseExportView,), {"permission_required": None})
+
+
+def test_download_409_while_pending_and_403_without_the_report_permission(client, generated, user, db):
+    generated.status = ExportedFile.Status.GENERATING
+    generated.save()
+    client.force_login(user)
+    assert client.get(reverse("flat_file_exporter:download", args=[generated.pk])).status_code == 409
+    generated.status = ExportedFile.Status.GENERATED
+    generated.save()
+    user.user_permissions.clear()
+    user = get_user_model().objects.get(pk=user.pk)
+    client.force_login(user)
+    assert client.get(reverse("flat_file_exporter:download", args=[generated.pk])).status_code == 403
 
 
 def test_export_view_template_names_follow_the_form_module_path():

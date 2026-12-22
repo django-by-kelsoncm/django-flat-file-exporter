@@ -1,10 +1,10 @@
 import pytest
 from django import forms
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
 from django.template import Context, Template
 from django.test import override_settings
 
-from flat_file_exporter import forms as forms_module
 from flat_file_exporter.forms import (
     BaseExportForm,
     ExportColumn,
@@ -106,7 +106,7 @@ def test_get_export_forms_propagates_real_import_errors(monkeypatch):
 
 
 @pytest.mark.django_db
-def test_get_required_permissions_reads_the_view_permission_required():
+def test_get_required_permissions_reads_the_form_attribute():
     assert PeopleExportForm.get_required_permissions() == ("flat_file_exporter.view_exportedfile",)
     assert RestrictedExportForm.get_required_permissions() == (
         "flat_file_exporter.view_exportedfile",
@@ -114,29 +114,37 @@ def test_get_required_permissions_reads_the_view_permission_required():
     )
 
 
-def test_get_required_permissions_empty_without_a_link():
-    class NoLinkForm(BaseExportForm):
-        pass
-
-    NoLinkForm.__module__ = "not_an_installed_app.forms"
-    assert NoLinkForm.get_required_permissions() == ()
-
-
-def test_get_required_permissions_empty_when_the_view_has_none():
-    class AdminIndexForm(BaseExportForm):
+def test_get_required_permissions_empty_when_the_form_declares_none():
+    class NoPermissionForm(BaseExportForm):
         url_name = "admin:index"
 
-    assert AdminIndexForm.get_required_permissions() == ()
+    assert NoPermissionForm.get_required_permissions() == ()
 
 
-def test_get_required_permissions_empty_when_the_link_does_not_resolve(monkeypatch):
-    from django.urls import Resolver404
+def test_form_defines_the_export():
+    assert PeopleExportForm.get_kind() == "people-export"
+    assert PeopleExportForm.get_content_type() == "application/zip"
+    assert BaseExportForm.get_content_type() == "application/octet-stream"
+    assert PeopleExportForm.has_file_fields() is False
 
-    def boom(path):
-        raise Resolver404
+    class CustomForm(BaseExportForm):
+        kind = "custom-kind"
+        upload = forms.FileField()
 
-    monkeypatch.setattr(forms_module, "resolve", boom)
-    assert PeopleExportForm.get_required_permissions() == ()
+    assert CustomForm.get_kind() == "custom-kind" and CustomForm.has_file_fields() is True
+    assert CustomForm().export_contains_personal_data() is True
+    assert PeopleExportForm().export_contains_personal_data() is False
+    assert PeopleExportForm().get_task() is PeopleExportForm.task_ref
+    with pytest.raises(ImproperlyConfigured):
+        CustomForm().get_task()
+
+
+@pytest.mark.django_db
+def test_get_file_name_uses_kind_user_and_extension(user):
+    form = PeopleExportForm({"filetype": "json"})
+    assert form.is_valid()
+    name = form.get_file_name(user)
+    assert name.startswith("people-export-ada-") and name.endswith(".json.zip")
 
 
 @pytest.mark.django_db

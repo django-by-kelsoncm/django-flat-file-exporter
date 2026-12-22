@@ -49,3 +49,10 @@ def test_default_notes_are_translated(client_logged):
     with translation.override("pt-br"):
         client_logged.post(reverse("people_export"), {"filetype": "csv"})
     assert ExportedFile.objects.get().notes == "Solicitado por ada"
+
+
+def test_service_messages_are_translated(user):
+    from flat_file_exporter.services import ExportNotFound, get_form_for_kind
+
+    with translation.override("pt-br"), pytest.raises(ExportNotFound, match="Exportação desconhecida: nope"):
+        get_form_for_kind("nope")

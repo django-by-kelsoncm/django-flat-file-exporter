@@ -141,6 +141,13 @@ class ExportedFile(models.Model):
     failure_cause = models.TextField(_("failure cause"), null=True, blank=True)
     failure_stack = models.TextField(_("failure stack"), null=True, blank=True)
     filetype = models.CharField(_("file format"), max_length=50, null=True, blank=True)
+    contains_personal_data = models.BooleanField(
+        _("contains personal data"),
+        null=True,
+        blank=True,
+        default=None,
+        help_text=_("Unknown (empty) counts as yes: files generated before 0.2.0 were never marked."),
+    )
 
     objects = ExportedFileManager()
 

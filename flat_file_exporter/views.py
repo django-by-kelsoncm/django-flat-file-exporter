@@ -4,8 +4,9 @@ from typing import Any
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+from django.core.exceptions import ImproperlyConfigured
 from django.db.models import QuerySet
-from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.utils.timezone import now
 from django.utils.translation import gettext as _
@@ -16,6 +17,13 @@ from flat_file_exporter.conf import VISIBILITY_ALL, get_base_template, get_visib
 from flat_file_exporter.forms import BaseExportForm, to_snake_case
 from flat_file_exporter.models import ExportedFile
 from flat_file_exporter.responses import file_response
+from flat_file_exporter.services import (
+    ExportNotFound,
+    ExportNotReady,
+    ExportPermissionDenied,
+    open_export,
+    request_export,
+)
 
 try:
     from celery.result import AsyncResult
@@ -124,24 +132,45 @@ class IndexView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
 
 
 class DownloadView(LoginRequiredMixin, View):
+    """Serves a generated file under the rule of :func:`~flat_file_exporter.services.open_export`."""
+
     def get(self, request: HttpRequest, pk: int) -> HttpResponse:
-        exported_file = get_object_or_404(ExportedFile, pk=pk)
-        if not exported_file.stakeholders.filter(user=request.user).exists():
+        try:
+            handle, name, content_type, _personal = open_export(request.user, pk)
+        except ExportNotFound as error:
+            raise Http404(str(error)) from error
+        except ExportPermissionDenied:
             return HttpResponseForbidden()
-        if not exported_file.storage_key:
-            return HttpResponse(status=404)
-        return file_response(request, exported_file.open(), exported_file.name, exported_file.content_type)
+        except ExportNotReady:
+            return HttpResponse(status=409)
+        return file_response(request, handle, name, content_type)
+
+
+#: Attributes and methods that moved from the view to the form in 0.2.0.
+MOVED_TO_FORM = ("task_ref", "kind", "content_type_export", "get_task", "get_file_name", "get_kind")
 
 
 class BaseExportView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView):
-    """Base view of an export: GET renders the form, POST validates it, registers the export and enqueues the task.
+    """Base view of an export: GET renders the form, POST validates it and hands it to
+    :func:`~flat_file_exporter.services.request_export`.
 
-    Subclasses define ``form_class`` (a :class:`BaseExportForm`), ``task_ref`` (a Celery task, or anything with a
-    ``delay(exported_file_id, **cleaned_data)`` method) and ``permission_required``; optionally ``kind``,
-    ``content_type_export`` and ``notes``, or override the matching ``get_*`` methods.
+    Subclasses only define ``form_class`` (a :class:`BaseExportForm`), and optionally ``notes``. The export itself
+    (``task_ref``, ``permission_required``, ``kind``, ``content_type_export``) is declared on the form; declaring it
+    on the view raises ``ImproperlyConfigured`` when the subclass is defined.
     """
 
     template_name = "flat_file_exporter/form.html"
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        moved = [name for name in MOVED_TO_FORM if name in cls.__dict__]
+        if cls.__dict__.get("permission_required") is not None:
+            moved.append("permission_required")
+        if moved:
+            raise ImproperlyConfigured(
+                f"{cls.__name__} declares {', '.join(moved)}; since django-flat-file-exporter 0.2.0 they belong on "
+                "the export form (see the CHANGELOG)."
+            )
 
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
@@ -161,25 +190,11 @@ class BaseExportView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView):
             raise NotImplementedError("Subclasses must define the form_class attribute")
         return self.form_class
 
-    def get_kind(self) -> str:
-        return getattr(
-            self, "kind", to_snake_case(self.get_form_class().__name__.removesuffix("Form")).replace("_", "-")
-        )
+    def get_permission_required(self) -> tuple[str, ...]:
+        return self.get_form_class().get_required_permissions()
 
-    def get_content_type(self) -> str:
-        return getattr(self, "content_type_export", "application/octet-stream")
-
-    def get_notes(self) -> str:
-        return getattr(self, "notes", _("Requested by %(username)s") % {"username": self.request.user.get_username()})
-
-    def get_file_name(self) -> str:
-        timestamp = now().strftime("%Y-%m-%d-%H-%M-%S")
-        return f"{self.get_kind()}-{self.request.user.get_username()}-{timestamp}.{self.form.fileextension}"
-
-    def get_task(self) -> Any:
-        if hasattr(self, "task_ref"):
-            return self.task_ref
-        raise NotImplementedError("Subclasses must define the task_ref attribute")
+    def get_notes(self) -> str | None:
+        return getattr(self, "notes", None)
 
     def get_valid_form(self, request: HttpRequest) -> BaseExportForm:
         form_class = self.get_form_class()
@@ -201,24 +216,7 @@ class BaseExportView(LoginRequiredMixin, PermissionRequiredMixin, TemplateView):
         if not self.form.is_valid():
             return self.render_to_response(self.get_context_data(request))
 
-        self.exported_file = ExportedFile.objects.create_export(
-            kind=self.get_kind(),
-            name=self.get_file_name(),
-            notes=self.get_notes(),
-            content_type=self.get_content_type(),
-            requester_id=request.user.id,
-            filetype=self.form.cleaned_data.get("filetype"),
-        )
-        try:
-            result = self.get_task().delay(self.exported_file.id, **self.form.cleaned_data)
-        except Exception as error:
-            self.exported_file.lifecycle.failed(error)
-            raise
-        task_id = getattr(result, "id", None)
-        if isinstance(task_id, str) and task_id:
-            self.exported_file.task_id = task_id
-            self.exported_file.save(update_fields=["task_id"])
-
+        self.exported_file = request_export(request.user, self.form, notes=self.get_notes())
         messages.success(
             request,
             _("Your request was received and is being processed. You can follow its status in the exports list."),
